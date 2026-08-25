@@ -1,200 +1,363 @@
-// Librería para poder usar cout y mostrar mensajes en consola
 #include<iostream>
-
-// GLAD se encarga de cargar las funciones de OpenGL
 #include<glad/glad.h>
-
-// GLFW sirve para crear la ventana y manejar el contexto OpenGL
 #include<GLFW/glfw3.h>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <cstddef>
+#include <algorithm>
+#include "ShaderClass.h"
+#include "Origin.h"
 
+struct VertexSquare {
+    GLfloat pos[3];
+    GLfloat color[4]; // RGBA
+};
 
-// Código del vertex shader
-const char* vertexShaderSource =
-"#version 330 core\n"                    // Versión de OpenGL que se va a usar
-"layout (location = 0) in vec3 aPos;\n"  // Entrada del vértice (se conecta con el VAO)a
-"void main()\n"                          // Función principal del shader
-"{\n"
-"    gl_Position = vec4(aPos, 1.0);\n"  // Posición final del vértice en pantalla
-"}\0";                                  // Fin del vertex shader
+//  Variables Globales Modificadas para Interfaz y Movimiento 
+static GLuint g_VAO_sq = 0, g_VBO_sq = 0, g_EBO_sq = 0;
+static std::vector<VertexSquare> g_gridVerts;
+static std::vector<GLuint> g_gridIndices;
+static int g_gridCols = 80;
+static int g_gridRows = 80;
 
+static GLfloat g_baseColor[4] = { 0.1f, 0.1f, 0.1f, 1.0f }; // Fondo oscuro
+static GLfloat g_lineColor[4] = { 0.5f, 0.5f, 0.5f, 1.0f }; // Línea estática gris
 
-// Código del fragment shader
-const char* fragmentShaderSource =
-"#version 330 core\n"                   // Versión de OpenGL
-"out vec4 FragColor;\n"                 // Variable de salida del color
-"void main()\n"                         // Función principal
-"{\n"
-"    FragColor = vec4(0.75f, 0.5f, 0.9f, 1.0f);\n" // Color del triángulo
-"}\n\0";                                // Fin del fragment shader
+// Variables de la línea estática
+static int g_line_x0 = 25, g_line_y0 = 12, g_line_x1 = 70, g_line_y1 = 25;
 
+// Variables dinámicas del Círculo
+static int g_circleX = 40;
+static int g_circleY = 30;
+static int g_circleRadius = 12;
+static GLfloat g_circleColor[4] = { 0.0f, 1.0f, 1.0f, 1.0f }; // Cian inicial
 
-int main()
+// Estado de la Interfaz Virtual de Color (0 = Cian, 1 = Rojo, 2 = Verde, 3 = Amarillo)
+static int g_selectedColorIndex = 0; 
+
+static GLsizei g_squareIndexCount = 0;
+static float g_startX = 0.0f, g_startY = 0.0f, g_cellW = 0.0f, g_cellH = 0.0f;
+
+//  Funciones de Pintado y Algoritmia 
+
+// Inicializa o actualiza los buffers en la GPU
+static void CreateSquareVAO(GLuint& VAO, GLuint& VBO, GLuint& EBO,
+    const VertexSquare* verts, size_t vertCount,
+    const GLuint* indices, size_t indexCount)
 {
-	// Inicializa la librería GLFW
-	glfwInit();
+    glGenVertexArrays(1, &VAO);
+    glGenBuffers(1, &VBO);
+    glGenBuffers(1, &EBO);
 
-	// Define la versión mayor de OpenGL (3)
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glBindVertexArray(VAO);
 
-	// Define la versión menor de OpenGL (.3)
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    glBufferData(GL_ARRAY_BUFFER, vertCount * sizeof(VertexSquare), verts, GL_STATIC_DRAW);
 
-	// Usa el perfil core de OpenGL (funciones modernas)
-	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indexCount * sizeof(GLuint), indices, GL_STATIC_DRAW);
 
+    GLsizei strideSquare = static_cast<GLsizei>(sizeof(VertexSquare));
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, strideSquare, (GLvoid*)offsetof(VertexSquare, pos));
+    glEnableVertexAttribArray(0);
 
-	// Crea la ventana de 800x800 píxeles
-	GLFWwindow* window = glfwCreateWindow(800, 800, "YoutubeOpenGL", NULL, NULL);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, strideSquare, (GLvoid*)offsetof(VertexSquare, color));
+    glEnableVertexAttribArray(1);
 
-	// Verifica si la ventana se creó bien
-	if (window == NULL)
-	{
-		std::cout << "Failed to create GLFW window" << std::endl; // Mensaje de error
-		glfwTerminate(); // Cierra GLFW
-		return -1;       // Termina el programa
-	}
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
 
-	// Conecta OpenGL con la ventana creada
-	glfwMakeContextCurrent(window);
+// Crea la cuadrícula base limpia
+static void CreateGridSquares(std::vector<VertexSquare>& outVerts, std::vector<GLuint>& outIndices,
+    int cols, int rows, float startX, float startY, float cellW, float cellH,
+    const GLfloat color[4])
+{
+    outVerts.clear();
+    outIndices.clear();
+    outVerts.reserve(static_cast<size_t>(cols) * rows * 4);
+    outIndices.reserve(static_cast<size_t>(cols) * rows * 6);
 
-	// Carga todas las funciones de OpenGL usando GLAD
-	gladLoadGL();
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            float cx = startX + (x + 0.5f) * cellW;
+            float cy = startY + (y + 0.5f) * cellH;
+            float halfW = cellW * 0.5f;
+            float halfH = cellH * 0.5f;
 
-	// Define el área donde se va a dibujar
-	glViewport(0, 0, 800, 800);
+            VertexSquare v0 = { { cx + halfW, cy + halfH, 0.0f }, { color[0], color[1], color[2], color[3] } };
+            VertexSquare v1 = { { cx + halfW, cy - halfH, 0.0f }, { color[0], color[1], color[2], color[3] } };
+            VertexSquare v2 = { { cx - halfW, cy - halfH, 0.0f }, { color[0], color[1], color[2], color[3] } };
+            VertexSquare v3 = { { cx - halfW, cy + halfH, 0.0f }, { color[0], color[1], color[2], color[3] } };
 
-	GLfloat vertices[] =
-	{
-	-0.5f, -0.5f * float(sqrt(3)) / 3, 0.0f, // Vértice izquierdo
-	0.5f, -0.5f * float(sqrt(3)) / 3, 0.0f, // Vértice derecho
-	0.0f,  0.5f * float(sqrt(3)) * 2 / 3, 0.0f, // Vértice superior
-	-0.5f / 2, 0.5f * float(sqrt(3)) / 6, 0.0f, //interior izquierdo
-	0.5f / 2, 0.5f * float(sqrt(3)) / 6, 0.0f, //interior derecho
-	0.0f, -0.5f * float(sqrt(3)) / 3, 0.0f, //interior inferior
-	};
+            GLuint base = static_cast<GLuint>(outVerts.size());
+            outVerts.push_back(v0);
+            outVerts.push_back(v1);
+            outVerts.push_back(v2);
+            outVerts.push_back(v3);
 
-	GLuint indices[] =
-	{
-	0, 3, 5, //Triangulo inferior izquierdo
-	3, 2, 4, //Triangulo inferior derecho
-	5, 4, 1 //Triangulo superior
-	};
+            outIndices.push_back(base + 0);
+            outIndices.push_back(base + 1);
+            outIndices.push_back(base + 2);
+            outIndices.push_back(base + 0);
+            outIndices.push_back(base + 2);
+            outIndices.push_back(base + 3);
+        }
+    }
+}
 
+static void CreateGridSquaresForViewport(std::vector<VertexSquare>& outVerts, std::vector<GLuint>& outIndices,
+    int cols, int rows, const GLfloat color[4],
+    float& outStartX, float& outStartY, float& outCellW, float& outCellH)
+{
+    outCellW = 2.0f / static_cast<float>(cols);
+    outCellH = 2.0f / static_cast<float>(rows);
+    outStartX = -1.0f;
+    outStartY = -1.0f;
 
-	// Crea el vertex shader
-	GLuint vertexShader = glCreateShader(GL_VERTEX_SHADER);
+    CreateGridSquares(outVerts, outIndices, cols, rows, outStartX, outStartY, outCellW, outCellH, color);
+}
 
-	// Asigna el código al vertex shader
-	glShaderSource(vertexShader, 1, &vertexShaderSource, NULL);
+// Algoritmo de Bresenham para la línea estática
+static void PaintLineBresenham(std::vector<VertexSquare>& verts, int cols, int rows,
+    int x0, int y0, int x1, int y1, const GLfloat color[4])
+{
+    auto setCellColor = [&](int cx, int cy) {
+        if (cx < 0 || cx >= cols || cy < 0 || cy >= rows) return;
+        size_t cellIndex = static_cast<size_t>(cy) * cols + static_cast<size_t>(cx);
+        size_t base = cellIndex * 4;
+        for (size_t i = 0; i < 4; ++i) {
+            verts[base + i].color[0] = color[0];
+            verts[base + i].color[1] = color[1];
+            verts[base + i].color[2] = color[2];
+            verts[base + i].color[3] = color[3];
+        }
+    };
 
-	// Compila el vertex shader
-	glCompileShader(vertexShader);
+    int dx = std::abs(x1 - x0);
+    int sx = x0 < x1 ? 1 : -1;
+    int dy = -std::abs(y1 - y0);
+    int sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
 
+    while (true) {
+        setCellColor(x0, y0);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
 
-	// Crea el fragment shader
-	GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+// Algoritmo de Bresenham Modificado para Círculo Relleno
+static void PaintFilledCircleBresenham(std::vector<VertexSquare>& verts, int cols, int rows,
+    int centerX, int centerY, int radius, const GLfloat color[4])
+{
+    if (radius <= 0) return;
 
-	// Asigna el código al fragment shader
-	glShaderSource(fragmentShader, 1, &fragmentShaderSource, NULL);
+    auto setCellColor = [&](int cx, int cy) {
+        if (cx < 0 || cx >= cols || cy < 0 || cy >= rows) return;
+        size_t cellIndex = static_cast<size_t>(cy) * cols + static_cast<size_t>(cx);
+        size_t base = cellIndex * 4;
+        for (size_t i = 0; i < 4; ++i) {
+            verts[base + i].color[0] = color[0];
+            verts[base + i].color[1] = color[1];
+            verts[base + i].color[2] = color[2];
+            verts[base + i].color[3] = color[3];
+        }
+    };
 
-	// Compila el fragment shader
-	glCompileShader(fragmentShader);
+    auto paintScanline = [&](int xStart, int xEnd, int y) {
+        if (xStart > xEnd) std::swap(xStart, xEnd);
+        for (int x = xStart; x <= xEnd; ++x) {
+            setCellColor(x, y);
+        }
+    };
 
+    int x = 0;
+    int y = radius;
+    int d = 1 - radius;
 
-	// Crea el programa de shaders
-	GLuint shaderProgram = glCreateProgram();
+    while (x <= y) {
+        paintScanline(centerX - x, centerX + x, centerY + y);
+        paintScanline(centerX - x, centerX + x, centerY - y);
+        paintScanline(centerX - y, centerX + y, centerY + x);
+        paintScanline(centerX - y, centerX + y, centerY - x);
 
-	// Une el vertex shader al programa
-	glAttachShader(shaderProgram, vertexShader);
+        if (d < 0) {
+            d += 2 * x + 3;
+        } else {
+            d += 2 * (x - y) + 5;
+            --y;
+        }
+        ++x;
+    }
+}
 
-	// Une el fragment shader al programa
-	glAttachShader(shaderProgram, fragmentShader);
+//  Pintado de la Interfaz Gráfica del Panel de Control
+// Dibuja un cuadro de control interactivo arriba a la izquierda
+static void PaintInterface(std::vector<VertexSquare>& verts, int cols, int rows, int selectedIndex)
+{
+    auto setCellColor = [&](int cx, int cy, const GLfloat color[4]) {
+        if (cx < 0 || cx >= cols || cy < 0 || cy >= rows) return;
+        size_t cellIndex = static_cast<size_t>(cy) * cols + static_cast<size_t>(cx);
+        size_t base = cellIndex * 4;
+        for (size_t i = 0; i < 4; ++i) {
+            verts[base + i].color[0] = color[0];
+            verts[base + i].color[1] = color[1];
+            verts[base + i].color[2] = color[2];
+            verts[base + i].color[3] = color[3];
+        }
+    };
 
-	// Enlaza ambos shaders
-	glLinkProgram(shaderProgram);
+    GLfloat white[4] = { 0.9f, 0.9f, 0.9f, 1.0f };
+    GLfloat darkGray[4] = { 0.2f, 0.2f, 0.2f, 1.0f };
+    
+    // Paleta de la interfaz
+    GLfloat cian[4] = { 0.0f, 1.0f, 1.0f, 1.0f };
+    GLfloat rojo[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+    GLfloat verde[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+    GLfloat amarillo[4] = { 1.0f, 1.0f, 0.0f, 1.0f };
 
-	// Borra el vertex shader porque ya no se necesita
-	glDeleteShader(vertexShader);
+    // 1. Dibujar fondo del contenedor de la interfaz (Fila superior izquierda)
+    for (int y = rows - 5; y < rows - 1; ++y) {
+        for (int x = 2; x < 22; ++x) {
+            setCellColor(x, y, darkGray);
+        }
+    }
 
-	// Borra el fragment shader porque ya no se necesita
-	glDeleteShader(fragmentShader);
+    // 2. Pintar los 4 botones selectores de color
+    setCellColor(4, rows - 3, cian);
+    setCellColor(8, rows - 3, rojo);
+    setCellColor(12, rows - 3, verde);
+    setCellColor(16, rows - 3, amarillo);
 
-	// Variables para el VAO y el VBO
-	GLuint VAO, VBO, EBO;
+    // 3. Pintar indicador de selección (un marco blanco sobre el botón activo)
+    int targetX = 4 + (selectedIndex * 4);
+    setCellColor(targetX, rows - 2, white); // Marco arriba del color seleccionado
+}
 
-	// Genera el VAO
-	glGenVertexArrays(1, &VAO);
+// Recreación completa del Viewport
+static void RecreateGridForViewport(GLFWwindow* /*window*/)
+{
+    CreateGridSquaresForViewport(g_gridVerts, g_gridIndices, g_gridCols, g_gridRows, g_baseColor, g_startX, g_startY, g_cellW, g_cellH);
 
-	// Genera el VBO
-	glGenBuffers(1, &VBO);
-	glGenBuffers(1, &EBO);
+    // Pintar la línea fija
+    PaintLineBresenham(g_gridVerts, g_gridCols, g_gridRows, g_line_x0, g_line_y0, g_line_x1, g_line_y1, g_lineColor);
 
-	// Activa el VAO
-	glBindVertexArray(VAO);
+    // Pintar el círculo relleno con sus coordenadas dinámicas
+    PaintFilledCircleBresenham(g_gridVerts, g_gridCols, g_gridRows, g_circleX, g_circleY, g_circleRadius, g_circleColor);
 
-	// Activa el VBO
-	glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    // Pintar los controles del menú en pantalla
+    PaintInterface(g_gridVerts, g_gridCols, g_gridRows, g_selectedColorIndex);
 
-	// Copia los vértices a la memoria de la GPU
-	glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    if (g_VAO_sq) {
+        glDeleteVertexArrays(1, &g_VAO_sq);
+        glDeleteBuffers(1, &g_VBO_sq);
+        glDeleteBuffers(1, &g_EBO_sq);
+        g_VAO_sq = g_VBO_sq = g_EBO_sq = 0;
+    }
 
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
-	// Le dice a OpenGL cómo leer los datos del VBO
-	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    CreateSquareVAO(g_VAO_sq, g_VBO_sq, g_EBO_sq, g_gridVerts.data(), g_gridVerts.size(), g_gridIndices.data(), g_gridIndices.size());
+    g_squareIndexCount = static_cast<GLsizei>(g_gridIndices.size());
+}
 
-	// Habilita el atributo de vértice
-	glEnableVertexAttribArray(0);
+static void framebuffer_size_callback(GLFWwindow* window, int width, int height)
+{
+    glViewport(0, 0, width, height);
+    RecreateGridForViewport(window);
+}
 
-	// Desactiva el VBO
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
+//  Sistema de Control por Teclado (Movimiento e Interfaz)
+static void keyboard_callback(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mods*/)
+{
+    if (action == GLFW_PRESS || action == GLFW_REPEAT) {
+        switch (key) {
+        case GLFW_KEY_ESCAPE:
+            glfwSetWindowShouldClose(window, true);
+            break;
 
-	// Desactiva el VAO
-	glBindVertexArray(0);
+        // Movimiento del círculo (Solo Izquierda y Derecha)
+        case GLFW_KEY_LEFT:
+            g_circleX = std::max(g_circleRadius + 1, g_circleX - 1);
+            break;
+        case GLFW_KEY_RIGHT:
+            g_circleX = std::min(g_gridCols - g_circleRadius - 1, g_circleX + 1);
+            break;
 
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        // Control de Interfaz de Color: Flecha Arriba/Abajo navegan por la paleta
+        case GLFW_KEY_UP:
+            g_selectedColorIndex = (g_selectedColorIndex + 1) % 4;
+            break;
+        case GLFW_KEY_DOWN:
+            g_selectedColorIndex = (g_selectedColorIndex - 1 + 4) % 4;
+            break;
+        }
 
-	// Ciclo principal de la ventana
-	while (!glfwWindowShouldClose(window))
-	{
-		// Define el color del fondo
-		glClearColor(1.0f, 0.7f, 0.8f, 1.0f);
+        // Aplicar el color seleccionado en el panel al círculo de forma inmediata
+        if (g_selectedColorIndex == 0) { // Cian
+            g_circleColor[0] = 0.0f; g_circleColor[1] = 1.0f; g_circleColor[2] = 1.0f;
+        } else if (g_selectedColorIndex == 1) { // Rojo
+            g_circleColor[0] = 1.0f; g_circleColor[1] = 0.0f; g_circleColor[2] = 0.0f;
+        } else if (g_selectedColorIndex == 2) { // Verde
+            g_circleColor[0] = 0.0f; g_circleColor[1] = 1.0f; g_circleColor[2] = 0.0f;
+        } else if (g_selectedColorIndex == 3) { // Amarillo
+            g_circleColor[0] = 1.0f; g_circleColor[1] = 1.0f; g_circleColor[2] = 0.0f;
+        }
+    }
+}
 
-		// Limpia la pantalla
-		glClear(GL_COLOR_BUFFER_BIT);
+int main() {
+    glfwInit();
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-		// Usa el programa de shaders
-		glUseProgram(shaderProgram);
+    GLFWwindow* window = glfwCreateWindow(800, 600, "OpenGL - Circulo Movible con Interfaz", nullptr, nullptr);
+    if (window == nullptr) {
+        std::cerr << "Failed to create GLFW window" << std::endl;
+        glfwTerminate();
+        return -1;
+    }
+    glfwMakeContextCurrent(window);
+    gladLoadGL();
 
-		// Activa el VAO del triángulo
-		glBindVertexArray(VAO);
+    glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
+    
+    // Registrar el manejador de la interfaz de teclado
+    glfwSetKeyCallback(window, keyboard_callback);
 
-		// Dibuja el triángulo con 3 vértices
-		glDrawElements(GL_TRIANGLES, 9, GL_UNSIGNED_INT, 0);
+    ShaderClass shader("vertex.vs", "fragment.fs");
+    Origin origin;
 
-		// Muestra el dibujo en pantalla
-		glfwSwapBuffers(window);
+    // Ejecuta el primer renderizado completo
+    RecreateGridForViewport(window);
 
-		// Revisa eventos como teclado o cerrar ventana
-		glfwPollEvents();
-	}
+    glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
 
-	// Elimina el VAO
-	glDeleteVertexArrays(1, &VAO);
+    //  Render Loop Continuo
+    while (!glfwWindowShouldClose(window)) {
+        
+        // Forzar actualización dinámica por fotograma (captura el movimiento por teclado)
+        RecreateGridForViewport(window);
 
-	// Elimina el VBO
-	glDeleteBuffers(1, &VBO);
+        glClear(GL_COLOR_BUFFER_BIT);
+        shader.Activate(shader.ID);
 
-	glDeleteBuffers(1, &EBO);
-	// Elimina el shader program
-	glDeleteProgram(shaderProgram);
+        glBindVertexArray(g_VAO_sq);
+        glDrawElements(GL_TRIANGLES, g_squareIndexCount, GL_UNSIGNED_INT, reinterpret_cast<void*>(0));
 
-	// Cierra la ventana
-	glfwDestroyWindow(window);
+        origin.draw();
+        
+        glfwSwapBuffers(window);
+        glfwPollEvents();
+    }
 
-	// Finaliza GLFW
-	glfwTerminate();
-
-	// Finaliza el programa
-	return 0;
+    shader.Delete(shader.ID);
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return 0;
 }
